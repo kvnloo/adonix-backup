@@ -14,6 +14,7 @@ import {
 } from "./job-schemas";
 
 const jobRouter = Router();
+const illinoisDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago", dateStyle: "short" });
 
 function serializeJobPosting(posting: {
     _id: unknown;
@@ -22,6 +23,7 @@ function serializeJobPosting(posting: {
     jobTitle: string;
     jobDescription: string;
     applicationUrl: string;
+    expiresOn?: string | null;
 }): z.infer<typeof JobPostingSchema> {
     return {
         _id: String(posting._id),
@@ -30,6 +32,7 @@ function serializeJobPosting(posting: {
         jobTitle: posting.jobTitle,
         jobDescription: posting.jobDescription,
         applicationUrl: posting.applicationUrl,
+        expiresOn: posting.expiresOn,
     };
 }
 
@@ -40,7 +43,30 @@ jobRouter.get(
         path: "/job/",
         tag: Tag.JOB,
         role: null,
-        summary: "Gets all job postings",
+        summary: "Gets job postings visible on the public board",
+        responses: {
+            [StatusCode.SuccessOK]: {
+                description: "The job postings",
+                schema: z.array(JobPostingSchema),
+            },
+        },
+    }),
+    async (_req, res) => {
+        const postings = await Models.JobPosting.find({
+            $or: [{ expiresOn: null }, { expiresOn: { $gte: illinoisDate.format(Date.now()) } }],
+        }).sort({ companyName: 1, jobTitle: 1 });
+        return res.set("Cache-Control", "no-store").status(StatusCode.SuccessOK).send(postings.map(serializeJobPosting));
+    },
+);
+
+jobRouter.get(
+    "/admin/",
+    specification({
+        method: "get",
+        path: "/job/admin/",
+        tag: Tag.JOB,
+        role: Role.ADMIN,
+        summary: "Gets all job postings, including expired postings",
         responses: {
             [StatusCode.SuccessOK]: {
                 description: "The job postings",
@@ -50,7 +76,7 @@ jobRouter.get(
     }),
     async (_req, res) => {
         const postings = await Models.JobPosting.find().sort({ companyName: 1, jobTitle: 1 });
-        return res.status(StatusCode.SuccessOK).send(postings.map(serializeJobPosting));
+        return res.set("Cache-Control", "no-store").status(StatusCode.SuccessOK).send(postings.map(serializeJobPosting));
     },
 );
 

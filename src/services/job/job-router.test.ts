@@ -1,7 +1,16 @@
-import { describe, expect, it, beforeEach } from "@jest/globals";
+import { describe, expect, it, beforeEach, jest } from "@jest/globals";
 import { StatusCode } from "status-code-enum";
 import Models from "../../common/models";
-import { delAsAdmin, delAsAttendee, getAsAttendee, postAsAdmin, postAsAttendee, putAsAdmin } from "../../common/testTools";
+import {
+    delAsAdmin,
+    delAsAttendee,
+    get,
+    getAsAdmin,
+    getAsAttendee,
+    postAsAdmin,
+    postAsAttendee,
+    putAsAdmin,
+} from "../../common/testTools";
 
 const TEST_POSTING = {
     companyName: "Example Corp",
@@ -21,7 +30,7 @@ describe("GET /job/", () => {
         await Models.JobPosting.create({ ...TEST_POSTING, companyName: "Alpha", jobTitle: "Engineer" });
         await Models.JobPosting.create({ ...TEST_POSTING, companyName: "Alpha", jobTitle: "Designer" });
 
-        const response = await getAsAttendee("/job/").expect(StatusCode.SuccessOK);
+        const response = await get("/job/").expect(StatusCode.SuccessOK);
         expect(
             JSON.parse(response.text).map((posting: { companyName: string; jobTitle: string }) => [
                 posting.companyName,
@@ -32,6 +41,36 @@ describe("GET /job/", () => {
             ["Alpha", "Engineer"],
             ["Zeta", "Analyst"],
         ]);
+    });
+
+    it("keeps jobs visible until midnight Illinois time, including after the daylight saving switch", async () => {
+        await Models.JobPosting.create({ ...TEST_POSTING, jobTitle: "Expired", expiresOn: "2000-01-01" });
+        await Models.JobPosting.create({ ...TEST_POSTING, jobTitle: "Ends today", expiresOn: "2027-03-14" });
+        await Models.JobPosting.create({ ...TEST_POSTING, jobTitle: "Ends later", expiresOn: "2099-01-01" });
+        await Models.JobPosting.create({ ...TEST_POSTING, jobTitle: "No expiry", expiresOn: null });
+
+        const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-15T04:59:59.999Z"));
+        try {
+            const before = await get("/job/").expect(StatusCode.SuccessOK).expect("Cache-Control", "no-store");
+            expect(before.body.map((posting: { jobTitle: string }) => posting.jobTitle)).toEqual([
+                "Ends later",
+                "Ends today",
+                "No expiry",
+            ]);
+
+            clock.mockReturnValue(Date.parse("2027-03-15T05:00:00.000Z"));
+            const after = await getAsAdmin("/job/").expect(StatusCode.SuccessOK);
+            expect(after.body.map((posting: { jobTitle: string }) => posting.jobTitle)).toEqual(["Ends later", "No expiry"]);
+        } finally {
+            clock.mockRestore();
+        }
+
+        await get("/job/admin/").expect(StatusCode.ClientErrorUnauthorized);
+        await getAsAttendee("/job/admin/").expect(StatusCode.ClientErrorForbidden);
+        const adminList = await getAsAdmin("/job/admin/").expect(StatusCode.SuccessOK).expect("Cache-Control", "no-store");
+        expect(adminList.body).toEqual(
+            expect.arrayContaining([expect.objectContaining({ jobTitle: "Expired", expiresOn: "2000-01-01" })]),
+        );
     });
 });
 
@@ -47,6 +86,35 @@ describe("job posting administration", () => {
         await postAsAdmin("/job/")
             .send({ ...TEST_POSTING, companyName: " ", logoUrl: "not-a-url" })
             .expect(StatusCode.ClientErrorBadRequest);
+    });
+
+    it("validates, preserves, and clears expiry through the admin endpoints", async () => {
+        await postAsAdmin("/job/")
+            .send({ ...TEST_POSTING, expiresOn: "2027-02-29" })
+            .expect(StatusCode.ClientErrorBadRequest);
+
+        const expiresOn = "2000-02-29";
+        const created = await postAsAdmin("/job/")
+            .send({ ...TEST_POSTING, expiresOn })
+            .expect(StatusCode.SuccessCreated);
+        expect(created.body.expiresOn).toBe(expiresOn);
+        const url = `/job/${created.body._id}/`;
+        await get("/job/").expect(StatusCode.SuccessOK, []);
+
+        await putAsAdmin(url)
+            .send(TEST_POSTING)
+            .expect(StatusCode.SuccessOK)
+            .expect((response) => expect(response.body.expiresOn).toBe(expiresOn));
+        await putAsAdmin(url)
+            .send({ ...TEST_POSTING, expiresOn: "2099-01-01T00:00:00Z" })
+            .expect(StatusCode.ClientErrorBadRequest);
+        await putAsAdmin(url)
+            .send({ ...TEST_POSTING, expiresOn: null })
+            .expect(StatusCode.SuccessOK)
+            .expect((response) => expect(response.body.expiresOn).toBeNull());
+
+        const active = await get("/job/").expect(StatusCode.SuccessOK);
+        expect(active.body).toEqual([expect.objectContaining({ _id: created.body._id, expiresOn: null })]);
     });
 
     it("updates an existing posting and returns not found for a missing posting", async () => {
