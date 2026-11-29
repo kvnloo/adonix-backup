@@ -17,6 +17,9 @@ export class JobPosting {
 
     @prop({ required: true })
     public applicationUrl: string;
+
+    @prop({ type: () => String })
+    public expiresOn?: string | null;
 }
 
 export const JobPostingMongoIdSchema = z
@@ -34,6 +37,11 @@ export const JobPostingCreateRequestSchema = z
         jobTitle: RequiredTextSchema.openapi({ example: "Software Engineer Intern" }),
         jobDescription: RequiredTextSchema.openapi({ example: "Build products with our engineering team." }),
         applicationUrl: UrlSchema.openapi({ example: "https://example.com/careers/software-engineer-intern" }),
+        expiresOn: z.string().date().nullish().openapi({
+            format: "date",
+            description: "Last day visible on the public job board in Central time. Null clears the expiry date.",
+            example: "2027-02-28",
+        }),
     })
     .openapi("JobPostingCreateRequest");
 

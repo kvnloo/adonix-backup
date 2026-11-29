@@ -6,6 +6,7 @@ import { SuccessResponseSchema } from "../../common/schemas";
 import specification, { Tag } from "../../middleware/specification";
 import { Role } from "../auth/auth-schemas";
 import {
+    JobPosting,
     JobPostingCreateRequestSchema,
     JobPostingMongoIdSchema,
     JobPostingNotFoundError,
@@ -15,14 +16,14 @@ import {
 
 const jobRouter = Router();
 
-function serializeJobPosting(posting: {
-    _id: unknown;
-    companyName: string;
-    logoUrl: string;
-    jobTitle: string;
-    jobDescription: string;
-    applicationUrl: string;
-}): z.infer<typeof JobPostingSchema> {
+const centralDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+});
+
+function serializeJobPosting(posting: JobPosting & { _id: unknown }): z.infer<typeof JobPostingSchema> {
     return {
         _id: String(posting._id),
         companyName: posting.companyName,
@@ -30,6 +31,7 @@ function serializeJobPosting(posting: {
         jobTitle: posting.jobTitle,
         jobDescription: posting.jobDescription,
         applicationUrl: posting.applicationUrl,
+        expiresOn: posting.expiresOn,
     };
 }
 
@@ -40,17 +42,41 @@ jobRouter.get(
         path: "/job/",
         tag: Tag.JOB,
         role: null,
-        summary: "Gets all job postings",
+        summary: "Gets active job postings",
         responses: {
             [StatusCode.SuccessOK]: {
-                description: "The job postings",
+                description: "The active job postings",
+                schema: z.array(JobPostingSchema),
+            },
+        },
+    }),
+    async (_req, res) => {
+        const today = centralDate.format(Date.now());
+        const postings = await Models.JobPosting.find({
+            $or: [{ expiresOn: null }, { expiresOn: { $gte: today } }],
+        }).sort({ companyName: 1, jobTitle: 1 });
+        return res.set("Cache-Control", "no-store").status(StatusCode.SuccessOK).send(postings.map(serializeJobPosting));
+    },
+);
+
+jobRouter.get(
+    "/admin/",
+    specification({
+        method: "get",
+        path: "/job/admin/",
+        tag: Tag.JOB,
+        role: Role.ADMIN,
+        summary: "Gets all job postings, including expired postings",
+        responses: {
+            [StatusCode.SuccessOK]: {
+                description: "All job postings",
                 schema: z.array(JobPostingSchema),
             },
         },
     }),
     async (_req, res) => {
         const postings = await Models.JobPosting.find().sort({ companyName: 1, jobTitle: 1 });
-        return res.status(StatusCode.SuccessOK).send(postings.map(serializeJobPosting));
+        return res.set("Cache-Control", "no-store").status(StatusCode.SuccessOK).send(postings.map(serializeJobPosting));
     },
 );
 

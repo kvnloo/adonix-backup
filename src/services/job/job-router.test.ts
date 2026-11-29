@@ -1,7 +1,16 @@
-import { describe, expect, it, beforeEach } from "@jest/globals";
+import { describe, expect, it, beforeEach, jest } from "@jest/globals";
 import { StatusCode } from "status-code-enum";
 import Models from "../../common/models";
-import { delAsAdmin, delAsAttendee, getAsAttendee, postAsAdmin, postAsAttendee, putAsAdmin } from "../../common/testTools";
+import {
+    delAsAdmin,
+    delAsAttendee,
+    get,
+    getAsAdmin,
+    getAsAttendee,
+    postAsAdmin,
+    postAsAttendee,
+    putAsAdmin,
+} from "../../common/testTools";
 
 const TEST_POSTING = {
     companyName: "Example Corp",
@@ -32,6 +41,44 @@ describe("GET /job/", () => {
             ["Alpha", "Engineer"],
             ["Zeta", "Analyst"],
         ]);
+    });
+});
+
+describe("job posting expiry", () => {
+    it("hides a posting at Central midnight and keeps it available to admins", async () => {
+        const created = await postAsAdmin("/job/")
+            .send({ ...TEST_POSTING, expiresOn: "2030-07-14" })
+            .expect(StatusCode.SuccessCreated);
+        const posting = JSON.parse(created.text);
+        expect(posting.expiresOn).toBe("2030-07-14");
+
+        const now = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2030-07-15T04:59:59.999Z"));
+        expect((await get("/job/").expect(StatusCode.SuccessOK)).body).toEqual([posting]);
+        now.mockReturnValue(Date.parse("2030-07-15T05:00:00.000Z"));
+        expect((await get("/job/").expect(StatusCode.SuccessOK)).body).toEqual([]);
+        now.mockRestore();
+
+        await get("/job/admin/").expect(StatusCode.ClientErrorUnauthorized);
+        await getAsAttendee("/job/admin/").expect(StatusCode.ClientErrorForbidden);
+        expect((await getAsAdmin("/job/admin/").expect(StatusCode.SuccessOK)).body).toEqual([posting]);
+
+        const url = `/job/${posting._id}/`;
+        const revised = await putAsAdmin(url)
+            .send({ ...TEST_POSTING, jobTitle: "Revised" })
+            .expect(StatusCode.SuccessOK);
+        expect(revised.body.expiresOn).toBe("2030-07-14");
+        const cleared = await putAsAdmin(url)
+            .send({ ...TEST_POSTING, expiresOn: null })
+            .expect(StatusCode.SuccessOK);
+        expect(cleared.body.expiresOn).toBeNull();
+        expect((await get("/job/").expect(StatusCode.SuccessOK)).body).toEqual([cleared.body]);
+    });
+
+    it("rejects an invalid calendar date", async () => {
+        await postAsAdmin("/job/")
+            .send({ ...TEST_POSTING, expiresOn: "2030-02-29" })
+            .expect(StatusCode.ClientErrorBadRequest);
+        expect(await Models.JobPosting.countDocuments()).toBe(0);
     });
 });
 
