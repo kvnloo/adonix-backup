@@ -7,6 +7,7 @@ import {
     get,
     getAsAdmin,
     getAsAttendee,
+    getAsStaff,
     postAsAdmin,
     postAsAttendee,
     putAsAdmin,
@@ -67,6 +68,7 @@ describe("GET /job/", () => {
 
         await get("/job/admin/").expect(StatusCode.ClientErrorUnauthorized);
         await getAsAttendee("/job/admin/").expect(StatusCode.ClientErrorForbidden);
+        await getAsStaff("/job/admin/").expect(StatusCode.ClientErrorForbidden);
         const adminList = await getAsAdmin("/job/admin/").expect(StatusCode.SuccessOK).expect("Cache-Control", "no-store");
         expect(adminList.body).toEqual(
             expect.arrayContaining([expect.objectContaining({ jobTitle: "Expired", expiresOn: "2000-01-01" })]),
